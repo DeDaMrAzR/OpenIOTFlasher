@@ -9,13 +9,15 @@ namespace BK7231Flasher
 		public string icName { get; private set; }
 		public string manufacturer { get; private set; }
 		public int szMem { get; private set; }
+		public bool canResolveCapacity { get; private set; }
 
-		public SPIFlashInfo(int mid, string icName, string manufacturer, int szMem)
+		public SPIFlashInfo(int mid, string icName, string manufacturer, int szMem, bool canResolveCapacity = true)
 		{
 			this.mid = mid;
 			this.icName = icName;
 			this.manufacturer = manufacturer;
 			this.szMem = szMem;
+			this.canResolveCapacity = canResolveCapacity;
 		}
 
 		public override string ToString()
@@ -64,9 +66,29 @@ namespace BK7231Flasher
 			return null;
 		}
 
+		public long GetFlashSize(int mid)
+		{
+			if (mid < 0 || mid > 0xFFFFFF || (mid & 0xFF) == 0 || (mid & 0xFF) == 0xFF)
+				return 0;
+			SPIFlashInfo info = findFlashForMID(mid);
+			if (info != null)
+			{
+				// Legacy/ambiguous IDs and non-linear geometry must not use the exponent fallback.
+				if (!info.canResolveCapacity || info.szMem <= 0 || (info.szMem & (info.szMem - 1)) != 0)
+					return 0;
+				return info.szMem;
+			}
+			int sizeCode = (mid >> 16) & 0xFF;
+			// A continuation byte identifies another manufacturer bank, not a size-code format.
+			if ((mid & 0xFF) == 0x7F || sizeCode < 0x10 || sizeCode > 0x1F)
+				return 0;
+			return 1L << sizeCode;
+		}
+
 		private SPIFlashInfoList()
 		{
-			// Info-only SPI NOR identifiers sourced from imported chip database entries.
+			// Info-only flash identifiers sourced from imported chip database entries.
+			// Legacy/uncertain identifiers are retained with canResolveCapacity = false.
 			// Keep this separate from BKFlashList: it does not define erase, write, or unprotect behaviour.
 			addFlash(new SPIFlashInfo(0x00113037, "A25L010_MS25X10_TS25L010A", "AMIC/Mshine/Terra/Zempro", 128 * KB));
 			addFlash(new SPIFlashInfo(0x00153037, "A25L016_MS25X16", "AMIC/Mshine", 2 * MB));
@@ -90,7 +112,7 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x00154037, "A25LQ16", "AMIC", 2 * MB));
 			addFlash(new SPIFlashInfo(0x00164037, "A25LQ32A", "AMIC", 4 * MB));
 			addFlash(new SPIFlashInfo(0x00174037, "A25LQ64", "AMIC", 8 * MB));
-			addFlash(new SPIFlashInfo(0x00007b9d, "AC25LV512_EM25LV512_PM25LV512_Pm25LV512A_PM25LV512A", "Deutron/EFST/PFlash/PMC", 64 * KB));
+			addFlash(new SPIFlashInfo(0x00007b9d, "AC25LV512_EM25LV512_PM25LV512_Pm25LV512A_PM25LV512A", "Deutron/EFST/PFlash/PMC", 64 * KB, false));
 			addFlash(new SPIFlashInfo(0x001860e0, "ACE25A128G_1.8V", "ACE", 16 * MB));
 			addFlash(new SPIFlashInfo(0x001131a1, "ACE25C100_FM25F01", "ACE/Fudan Microelectronics", 128 * KB));
 			addFlash(new SPIFlashInfo(0x001231a1, "ACE25C200_FM25F02", "ACE/Fudan Microelectronics", 256 * KB));
@@ -98,22 +120,23 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x0000421f, "AT25DF011_AT25DN011_AT25XE011", "Adesto", 128 * KB));
 			addFlash(new SPIFlashInfo(0x0000431f, "AT25DF021", "Atmel", 256 * KB));
 			addFlash(new SPIFlashInfo(0x0001431f, "AT25DF021A_AT25XE021A_AT25XV021A", "Adesto", 256 * KB));
-			addFlash(new SPIFlashInfo(0x0000441f, "AT25DF041_AT25DF041A_AT26DF041", "Adesto/Atmel", 512 * KB));
+			addFlash(new SPIFlashInfo(0x0000441f, "AT25DF041_AT26DF041", "Adesto/Atmel", 512 * KB));
 			addFlash(new SPIFlashInfo(0x0001441f, "AT25DF041A", "Adesto", 512 * KB));
 			addFlash(new SPIFlashInfo(0x0002441f, "AT25DF041B_AT25XE041B_AT25XV041B", "Adesto", 512 * KB));
-			addFlash(new SPIFlashInfo(0x0000451f, "AT25DF081_AT25DF081A_AT26DF081_AT26DF081A", "Adesto/Atmel", 1 * MB));
+			// This ID is unconfirmed; the documented AT25DF081/081A IDs are 1F4502/1F4501.
+			addFlash(new SPIFlashInfo(0x0000451f, "AT26DF081", "Atmel", 1 * MB, false));
 			addFlash(new SPIFlashInfo(0x0002451f, "AT25DF081_AT25DL081", "Adesto", 1 * MB));
 			addFlash(new SPIFlashInfo(0x0002461f, "AT25DF161", "Adesto", 2 * MB));
-			addFlash(new SPIFlashInfo(0x0000461f, "AT25DF161_AT26DF161_AT26DF161A", "Adesto/Atmel", 2 * MB));
-			addFlash(new SPIFlashInfo(0x0000471f, "AT25DF321_AT25DF321A_AT26DF321_AT26DF321A", "Adesto/Atmel", 4 * MB));
+			addFlash(new SPIFlashInfo(0x0000461f, "AT26DF161", "Atmel", 2 * MB));
+			addFlash(new SPIFlashInfo(0x0000471f, "AT25DF321_AT26DF321_AT26DF321A", "Adesto/Atmel", 4 * MB));
 			addFlash(new SPIFlashInfo(0x0001471f, "AT25DF321A_AT25SF321A", "Adesto", 4 * MB));
 			addFlash(new SPIFlashInfo(0x0001651f, "AT25DF512C_AT25DN512C_AT25XE512C", "Adesto", 64 * KB));
 			addFlash(new SPIFlashInfo(0x0000481f, "AT25DF641", "Atmel", 8 * MB));
 			addFlash(new SPIFlashInfo(0x0003461f, "AT25DL161", "Adesto", 2 * MB));
 			addFlash(new SPIFlashInfo(0x0000401f, "AT25DN256", "Adesto", 32 * KB));
-			addFlash(new SPIFlashInfo(0x0000601f, "AT25F1024_AT25F1024A_AT25F1024x", "Atmel", 128 * KB));
-			addFlash(new SPIFlashInfo(0x0000631f, "AT25F2048_AT25F2048A_AT25F2048x", "Atmel", 256 * KB));
-			addFlash(new SPIFlashInfo(0x0000641f, "AT25F4096_AT25F4096A_AT25F4096x", "Atmel", 512 * KB));
+			addFlash(new SPIFlashInfo(0x0000601f, "AT25F1024_AT25F1024A_AT25F1024x", "Atmel", 128 * KB, false));
+			addFlash(new SPIFlashInfo(0x0000631f, "AT25F2048_AT25F2048A_AT25F2048x", "Atmel", 256 * KB, false));
+			addFlash(new SPIFlashInfo(0x0000641f, "AT25F4096_AT25F4096A_AT25F4096x", "Atmel", 512 * KB, false));
 			addFlash(new SPIFlashInfo(0x0000651f, "AT25F512B", "Atmel", 64 * KB));
 			addFlash(new SPIFlashInfo(0x0008441f, "AT25FF041A", "Adesto", 512 * KB));
 			addFlash(new SPIFlashInfo(0x0008451f, "AT25FF081A", "Adesto", 1 * MB));
@@ -127,8 +150,7 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x0018421f, "AT25QL128A_AT25SL128A", "Adesto", 16 * MB));
 			addFlash(new SPIFlashInfo(0x0016421f, "AT25QL321_AT25SL321", "Adesto", 4 * MB));
 			addFlash(new SPIFlashInfo(0x0017431f, "AT25QL641_AT25SL641", "Adesto", 8 * MB));
-			addFlash(new SPIFlashInfo(0x0000841f, "AT25SF041", "Atmel", 512 * KB));
-			addFlash(new SPIFlashInfo(0x0001841f, "AT25SF041B", "Adesto", 512 * KB));
+			addFlash(new SPIFlashInfo(0x0001841f, "AT25SF041_AT25SF041B", "Adesto/Atmel", 512 * KB));
 			addFlash(new SPIFlashInfo(0x0001851f, "AT25SF081_AT25SF081B", "Adesto", 1 * MB));
 			addFlash(new SPIFlashInfo(0x0001861f, "AT25SF161B", "Adesto", 2 * MB));
 			addFlash(new SPIFlashInfo(0x0001871f, "AT25SF321B", "Adesto", 4 * MB));
@@ -136,13 +158,14 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x000c451f, "AT25XE081D", "Adesto", 1 * MB));
 			addFlash(new SPIFlashInfo(0x000c461f, "AT25XE161D", "Adesto", 2 * MB));
 			addFlash(new SPIFlashInfo(0x000c471f, "AT25XE321D", "Adesto", 4 * MB));
-			addFlash(new SPIFlashInfo(0x0001451f, "AT26DF081A", "Adesto", 1 * MB));
+			addFlash(new SPIFlashInfo(0x0001451f, "AT25DF081A_AT26DF081A", "Adesto/Atmel", 1 * MB));
 			addFlash(new SPIFlashInfo(0x0001461f, "AT26DF161A", "Adesto", 2 * MB));
 			addFlash(new SPIFlashInfo(0x0000041f, "AT26F004", "Atmel", 512 * KB));
-			addFlash(new SPIFlashInfo(0x0000231f, "AT45DB021D", "Atmel", 264 * KB));
-			addFlash(new SPIFlashInfo(0x0000241f, "AT45DB041D", "Atmel", 528 * KB));
-			addFlash(new SPIFlashInfo(0x0000261f, "AT45DB161D", "Atmel", 2112 * KB));
-			addFlash(new SPIFlashInfo(0x0001271f, "AT45DB321D", "Atmel", 4224 * KB));
+			// DataFlash uses mode-dependent page addressing, not linear SPI NOR geometry.
+			addFlash(new SPIFlashInfo(0x0000231f, "AT45DB021D", "Atmel", 264 * KB, false));
+			addFlash(new SPIFlashInfo(0x0000241f, "AT45DB041D", "Atmel", 528 * KB, false));
+			addFlash(new SPIFlashInfo(0x0000261f, "AT45DB161D", "Atmel", 2112 * KB, false));
+			addFlash(new SPIFlashInfo(0x0001271f, "AT45DB321D", "Atmel", 4224 * KB, false));
 			addFlash(new SPIFlashInfo(0x0016329b, "ATO25Q32", "ATO", 4 * MB));
 			addFlash(new SPIFlashInfo(0x001540e0, "BG25Q16A", "Berg Micro", 2 * MB));
 			addFlash(new SPIFlashInfo(0x001640e0, "BG25Q32A", "Berg Micro", 4 * MB));
@@ -299,7 +322,7 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x001520c2, "GPR25L161B_MX25L1605_MX25L1605A_MX25L1605D_MX25L1606E", "Generalplus/Macronix", 2 * MB));
 			addFlash(new SPIFlashInfo(0x001620c2, "GPR25L3203F_MX25L3205_MX25L3205A_MX25L3205D_MX25L3206E_MX25L3208E_MX25L3233F_MX25L3235E_MX25L3273E_MX25L3273F_MX25L3275E", "Generalplus/Macronix", 4 * MB));
 			addFlash(new SPIFlashInfo(0x00209dc4, "GT25F512", "Giantec Semiconductor", 64 * KB));
-			addFlash(new SPIFlashInfo(0x0000015e, "ICE25P05", "ICE", 64 * KB));
+			addFlash(new SPIFlashInfo(0x0000015e, "ICE25P05", "ICE", 64 * KB, false));
 			addFlash(new SPIFlashInfo(0x0011409d, "IS25LP010_IS25LQ010", "ISSI", 128 * KB));
 			addFlash(new SPIFlashInfo(0x0015609d, "IS25LP016", "ISSI", 2 * MB));
 			addFlash(new SPIFlashInfo(0x001b609d, "IS25LP01G", "ISSI", 128 * MB));
@@ -341,13 +364,14 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x0054139d, "IS25WQ080", "ISSI", 1 * MB));
 			addFlash(new SPIFlashInfo(0x001120c2, "KH25L1005_KH25L1005A_MX25L1005_MX25L1005A_MX25L1005C_MX25L1006E_MX25L1025C_MX25L1026E_MX25V1006E", "KHIC/Macronix", 128 * KB));
 			addFlash(new SPIFlashInfo(0x001320c2, "KH25L4005_KH25L4005A_MX25L4005_MX25L4005A_MX25L4005C_MX25L4006E_MX25L4026E_MX25V4005_MX25V4006E", "KHIC/Macronix", 512 * KB));
-			addFlash(new SPIFlashInfo(0x001526c2, "KH25L8036D", "KHIC", 1 * MB));
-			addFlash(new SPIFlashInfo(0x00001d62, "LE25FU106BMA", "Sanyo", 128 * KB));
-			addFlash(new SPIFlashInfo(0x00004462, "LE25FU206MA", "Sanyo", 256 * KB));
-			addFlash(new SPIFlashInfo(0x00001e62, "LE25FU406BMA", "Sanyo", 512 * KB));
-			addFlash(new SPIFlashInfo(0x00002662, "LE25FW206M_LE25FW806M_LE25W81", "Sanyo", 256 * KB));
-			addFlash(new SPIFlashInfo(0x00001a62, "LE25FW406AM", "Sanyo", 512 * KB));
-			addFlash(new SPIFlashInfo(0x00000762, "LE25FW406M", "Sanyo", 512 * KB));
+			// C22615 is reported for both 1MiB KH25L8036D and 2MiB MX25L1655D parts.
+			addFlash(new SPIFlashInfo(0x001526c2, "KH25L8036D", "KHIC", 1 * MB, false));
+			addFlash(new SPIFlashInfo(0x00001d62, "LE25FU106BMA", "Sanyo", 128 * KB, false));
+			addFlash(new SPIFlashInfo(0x00004462, "LE25FU206MA", "Sanyo", 256 * KB, false));
+			addFlash(new SPIFlashInfo(0x00001e62, "LE25FU406BMA", "Sanyo", 512 * KB, false));
+			addFlash(new SPIFlashInfo(0x00002662, "LE25FW206M_LE25FW806M_LE25W81", "Sanyo", 256 * KB, false));
+			addFlash(new SPIFlashInfo(0x00001a62, "LE25FW406AM", "Sanyo", 512 * KB, false));
+			addFlash(new SPIFlashInfo(0x00000762, "LE25FW406M", "Sanyo", 512 * KB, false));
 			addFlash(new SPIFlashInfo(0x00151662, "LE25S161", "Sanyo", 2 * MB));
 			addFlash(new SPIFlashInfo(0x00121662, "LE25S20_SST25WF020A", "Sanyo/SST", 256 * KB));
 			addFlash(new SPIFlashInfo(0x00131662, "LE25S40Q_SST25WF040B", "Sanyo/SST", 512 * KB));
@@ -355,17 +379,17 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x00120662, "LE25U20A", "Sanyo", 256 * KB));
 			addFlash(new SPIFlashInfo(0x00130662, "LE25U40C_SST25PF040C", "Sanyo/SST", 512 * KB));
 			addFlash(new SPIFlashInfo(0x00102020, "M25P05_M25P05A_ST25P05_ST25P05A", "Numonyx/ST", 64 * KB));
-			addFlash(new SPIFlashInfo(0x00001010, "M25P05_M25P10", "ST", 64 * KB));
+			addFlash(new SPIFlashInfo(0x00001010, "M25P05_M25P10", "ST", 64 * KB, false));
 			addFlash(new SPIFlashInfo(0x00112020, "M25P10_M25P10A_ST25P10_ST25P10A", "Numonyx/ST", 128 * KB));
 			addFlash(new SPIFlashInfo(0x00182020, "M25P128_ST25P28V6G", "Numonyx", 16 * MB));
 			addFlash(new SPIFlashInfo(0x00152020, "M25P16_ST25P16_TS25L16AP_TS25L16BP_ZP25L16P", "Numonyx/ST/Terra/Zempro", 2 * MB));
-			addFlash(new SPIFlashInfo(0x00001111, "M25P20", "ST", 256 * KB));
+			addFlash(new SPIFlashInfo(0x00001111, "M25P20", "ST", 256 * KB, false));
 			addFlash(new SPIFlashInfo(0x00122020, "M25P20_ST25P20", "Numonyx/ST", 256 * KB));
 			addFlash(new SPIFlashInfo(0x00162020, "M25P32_ST25P32", "Numonyx/ST", 4 * MB));
-			addFlash(new SPIFlashInfo(0x00001212, "M25P40", "ST", 512 * KB));
+			addFlash(new SPIFlashInfo(0x00001212, "M25P40", "ST", 512 * KB, false));
 			addFlash(new SPIFlashInfo(0x00132020, "M25P40_ST25P40_TS25L40P", "Numonyx/ST/Terra", 512 * KB));
 			addFlash(new SPIFlashInfo(0x00172020, "M25P64_ST25P64", "Numonyx/ST", 8 * MB));
-			addFlash(new SPIFlashInfo(0x00001313, "M25P80", "ST", 1 * MB));
+			addFlash(new SPIFlashInfo(0x00001313, "M25P80", "ST", 1 * MB, false));
 			addFlash(new SPIFlashInfo(0x00142020, "M25P80_ST25P80", "Numonyx/ST", 1 * MB));
 			addFlash(new SPIFlashInfo(0x00118020, "M25PE10", "Numonyx", 128 * KB));
 			addFlash(new SPIFlashInfo(0x00188020, "M25PE128", "ST", 16 * MB));
@@ -456,7 +480,6 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x007d7f9d, "NX25P20", "NexFlash", 256 * KB));
 			addFlash(new SPIFlashInfo(0x001620ef, "NX25P32_W25P32", "NexFlash/Winbond", 4 * MB));
 			addFlash(new SPIFlashInfo(0x007e7f9d, "NX25P40", "NexFlash", 512 * KB));
-			addFlash(new SPIFlashInfo(0x00137f9d, "NX25P80", "NexFlash", 1 * MB));
 			addFlash(new SPIFlashInfo(0x00106085, "P25D05H_P25Q05H_P25Q05L_P25Q05U", "Puya", 64 * KB));
 			addFlash(new SPIFlashInfo(0x00116085, "P25D10H_P25Q10H_P25Q10L_P25Q10U", "Puya", 128 * KB));
 			addFlash(new SPIFlashInfo(0x00126085, "P25D20H_P25Q20H_P25Q20L_P25Q20U", "Puya", 256 * KB));
@@ -471,32 +494,34 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x00176085, "P25Q64H", "Puya", 8 * MB));
 			addFlash(new SPIFlashInfo(0x00146085, "P25Q80", "Puya", 1 * MB));
 			addFlash(new SPIFlashInfo(0x00154285, "P25Q80", "Puya", 2 * MB));
-			addFlash(new SPIFlashInfo(0x000043bf, "PCT25LF020A_PCT25VF020A_SST25LF020A_SST25VF020_SST25VF020A", "PCT/SST", 256 * KB));
-			addFlash(new SPIFlashInfo(0x000049bf, "PCT25VF010A", "PCT", 128 * KB));
+			addFlash(new SPIFlashInfo(0x000043bf, "PCT25LF020A_PCT25VF020A_SST25LF020A_SST25VF020_SST25VF020A", "PCT/SST", 256 * KB, false));
+			addFlash(new SPIFlashInfo(0x000049bf, "PCT25VF010A", "PCT", 128 * KB, false));
 			addFlash(new SPIFlashInfo(0x004125bf, "PCT25VF016B_SST25VF016B", "PCT/SST", 2 * MB));
 			addFlash(new SPIFlashInfo(0x004a25bf, "PCT25VF032B_SST25VF032B", "PCT/SST", 4 * MB));
-			addFlash(new SPIFlashInfo(0x000044bf, "PCT25VF040A", "PCT", 512 * KB));
+			addFlash(new SPIFlashInfo(0x000044bf, "PCT25VF040A", "PCT", 512 * KB, false));
 			addFlash(new SPIFlashInfo(0x008d25bf, "PCT25VF040B_SST25VF040B", "PCT/SST", 512 * KB));
 			addFlash(new SPIFlashInfo(0x008e25bf, "PCT25VF080B_SST25VF080B", "PCT/SST", 1 * MB));
 			addFlash(new SPIFlashInfo(0x00219d7f, "Pm25LD010", "PFlash", 128 * KB));
 			addFlash(new SPIFlashInfo(0x002f9d7f, "Pm25LD256C", "PFlash", 32 * KB));
-			addFlash(new SPIFlashInfo(0x0000209d, "PM25LD512_Pm25LD512_PM25LD512C_Pm25LQ512B", "PFlash/PMC", 64 * KB));
-			addFlash(new SPIFlashInfo(0x0000459d, "Pm25LQ016C", "PFlash", 2 * MB));
-			addFlash(new SPIFlashInfo(0x0000429d, "Pm25LQ020B", "PFlash", 256 * KB));
-			addFlash(new SPIFlashInfo(0x0000469d, "Pm25LQ032C", "PFlash", 4 * MB));
-			addFlash(new SPIFlashInfo(0x0000439d, "Pm25LQ040B", "PFlash", 512 * KB));
-			addFlash(new SPIFlashInfo(0x0000479d, "Pm25LQ064", "PFlash", 8 * MB));
-			addFlash(new SPIFlashInfo(0x0000449d, "Pm25LQ080B", "PFlash", 1 * MB));
-			addFlash(new SPIFlashInfo(0x0000489d, "Pm25LQ128", "PFlash", 16 * MB));
-			addFlash(new SPIFlashInfo(0x007c9d7f, "Pm25LV010", "PFlash", 128 * KB));
-			addFlash(new SPIFlashInfo(0x0000149d, "Pm25LV016B_PM25LV016B_PM25LV016_", "PFlash/PMC", 2 * MB));
-			addFlash(new SPIFlashInfo(0x00229d7f, "Pm25LV020", "PFlash", 256 * KB));
+			addFlash(new SPIFlashInfo(0x00209d7f, "PM25LD512_Pm25LD512_PM25LD512C_Pm25LQ512B", "PFlash/PMC", 64 * KB));
+			addFlash(new SPIFlashInfo(0x00459d7f, "Pm25LQ016C", "PFlash", 2 * MB));
+			addFlash(new SPIFlashInfo(0x00429d7f, "Pm25LQ020B", "PFlash", 256 * KB));
+			addFlash(new SPIFlashInfo(0x00469d7f, "Pm25LQ032C", "PFlash", 4 * MB));
+			addFlash(new SPIFlashInfo(0x00439d7f, "Pm25LQ040B", "PFlash", 512 * KB));
+			addFlash(new SPIFlashInfo(0x00449d7f, "Pm25LQ080B", "PFlash", 1 * MB));
+			addFlash(new SPIFlashInfo(0x0000479d, "Pm25LQ064", "PFlash", 8 * MB, false));
+			addFlash(new SPIFlashInfo(0x00479d7f, "Pm25LQ064", "PFlash", 8 * MB));
+			addFlash(new SPIFlashInfo(0x0000489d, "Pm25LQ128", "PFlash", 16 * MB, false));
+			addFlash(new SPIFlashInfo(0x00489d7f, "Pm25LQ128", "PFlash", 16 * MB));
+			addFlash(new SPIFlashInfo(0x007c9d7f, "Pm25LV010A", "PFlash", 128 * KB));
+			addFlash(new SPIFlashInfo(0x00149d7f, "Pm25LV016B_PM25LV016B_PM25LV016_", "PFlash/PMC", 2 * MB));
+			addFlash(new SPIFlashInfo(0x00229d7f, "Pm25LD020", "PFlash", 256 * KB));
 			addFlash(new SPIFlashInfo(0x007e9d7f, "Pm25LV040", "PFlash", 512 * KB));
-			addFlash(new SPIFlashInfo(0x0000139d, "PM25LV080B_Pm25LV080B_PM25LV080_", "PFlash/PMC", 1 * MB));
-			addFlash(new SPIFlashInfo(0x007d9d7f, "Pm25W020", "PFlash", 256 * KB));
-			addFlash(new SPIFlashInfo(0x0000329d, "PM25WD020_Pm25WD020", "PFlash/PMC", 256 * KB));
-			addFlash(new SPIFlashInfo(0x0000339d, "PM25WD040_Pm25WD040", "PFlash/PMC", 512 * KB));
-			addFlash(new SPIFlashInfo(0x0000549d, "Pm25WQ080", "PFlash", 1 * MB));
+			addFlash(new SPIFlashInfo(0x00139d7f, "PM25LV080B_Pm25LV080B_PM25LV080_", "PFlash/PMC", 1 * MB));
+			addFlash(new SPIFlashInfo(0x007d9d7f, "Pm25LV020_Pm25W020", "PFlash", 256 * KB));
+			addFlash(new SPIFlashInfo(0x00549d7f, "Pm25WQ080", "PFlash", 1 * MB));
+			addFlash(new SPIFlashInfo(0x0000329d, "PM25WD020_Pm25WD020", "PFlash/PMC", 256 * KB, false));
+			addFlash(new SPIFlashInfo(0x0000339d, "PM25WD040_Pm25WD040", "PFlash/PMC", 512 * KB, false));
 			addFlash(new SPIFlashInfo(0x001340e0, "PN25Q40A", "Boya/Bohong Microelectronics", 512 * KB));
 			addFlash(new SPIFlashInfo(0x001440e0, "PN25Q80A", "Boya/Bohong Microelectronics", 1 * MB));
 			addFlash(new SPIFlashInfo(0x00118989, "QB25F016S33B", "Intel", 2 * MB));
@@ -518,18 +543,17 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x00176001, "S25FL064L", "Spansion", 8 * MB));
 			addFlash(new SPIFlashInfo(0x00154001, "S25FL116K", "Spansion", 2 * MB));
 			addFlash(new SPIFlashInfo(0x00186001, "S25FL128L", "Spansion", 16 * MB));
-			addFlash(new SPIFlashInfo(0x00172001, "S25FL128P", "Spansion", 16 * MB));
-			addFlash(new SPIFlashInfo(0x00182001, "S25FL128S_S25FS128S", "Spansion", 16 * MB));
+			addFlash(new SPIFlashInfo(0x00182001, "S25FL128P_S25FL128S_S25FS128S", "Spansion", 16 * MB));
 			addFlash(new SPIFlashInfo(0x00164001, "S25FL132K", "Spansion", 4 * MB));
 			addFlash(new SPIFlashInfo(0x00174001, "S25FL164K", "Spansion", 8 * MB));
 			addFlash(new SPIFlashInfo(0x00196001, "S25FL256L", "Spansion", 32 * MB));
 			addFlash(new SPIFlashInfo(0x00190201, "S25FL256S", "Spansion", 32 * MB));
 			addFlash(new SPIFlashInfo(0x00200201, "S25FL512S_S25FS512S", "Spansion", 64 * MB));
 			addFlash(new SPIFlashInfo(0x00170201, "S25FS064S", "Spansion", 8 * MB));
-			addFlash(new SPIFlashInfo(0x000080bf, "SST25LF080A_SST25VF080", "SST", 1 * MB));
+			addFlash(new SPIFlashInfo(0x000080bf, "SST25LF080A_SST25VF080", "SST", 1 * MB, false));
 			addFlash(new SPIFlashInfo(0x008c25bf, "SST25VF020B", "SST", 256 * KB));
 			addFlash(new SPIFlashInfo(0x004b25bf, "SST25VF064C", "SST", 8 * MB));
-			addFlash(new SPIFlashInfo(0x000048bf, "SST25VF512_SST25VF512A", "SST", 64 * KB));
+			addFlash(new SPIFlashInfo(0x000048bf, "SST25VF512_SST25VF512A", "SST", 64 * KB, false));
 			addFlash(new SPIFlashInfo(0x000225bf, "SST25WF010", "SST", 128 * KB));
 			addFlash(new SPIFlashInfo(0x000325bf, "SST25WF020", "SST", 256 * KB));
 			addFlash(new SPIFlashInfo(0x000425bf, "SST25WF040", "SST", 512 * KB));
@@ -563,11 +587,11 @@ namespace BK7231Flasher
 			addFlash(new SPIFlashInfo(0x001430ef, "W25D80_W25X80AL_W25X80AV_W25X80BV_W25X80L_W25X80V", "Winbond", 1 * MB));
 			addFlash(new SPIFlashInfo(0x001971ef, "W25M512JV", "Winbond", 64 * MB));
 			addFlash(new SPIFlashInfo(0x001961ef, "W25M512JW", "Winbond", 64 * MB));
-			addFlash(new SPIFlashInfo(0x000010ef, "W25P10", "Winbond", 128 * KB));
-			addFlash(new SPIFlashInfo(0x000011ef, "W25P20", "Winbond", 256 * KB));
-			addFlash(new SPIFlashInfo(0x000012ef, "W25P40", "Winbond", 512 * KB));
+			addFlash(new SPIFlashInfo(0x000010ef, "W25P10", "Winbond", 128 * KB, false));
+			addFlash(new SPIFlashInfo(0x000011ef, "W25P20", "Winbond", 256 * KB, false));
+			addFlash(new SPIFlashInfo(0x000012ef, "W25P40", "Winbond", 512 * KB, false));
 			addFlash(new SPIFlashInfo(0x001720ef, "W25P64", "Winbond", 8 * MB));
-			addFlash(new SPIFlashInfo(0x001420ef, "W25P80", "Winbond", 1 * MB));
+			addFlash(new SPIFlashInfo(0x001420ef, "NX25P80_W25P80", "NexFlash/Winbond", 1 * MB));
 			addFlash(new SPIFlashInfo(0x002140ef, "W25Q01JV", "Winbond", 128 * MB));
 			addFlash(new SPIFlashInfo(0x002170ef, "W25Q01JV-xM", "Winbond", 128 * MB));
 			addFlash(new SPIFlashInfo(0x001160ef, "W25Q10EW_1.8V", "Winbond", 128 * KB));

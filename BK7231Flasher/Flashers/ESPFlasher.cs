@@ -478,18 +478,16 @@ namespace BK7231Flasher
 				uint fid = RunSpiFlashCmd(0x9F, 24);
 
 				
-				// Decode size roughly
-				// 0x16 = 22 -> 4MB
-				uint sizeCode = (fid >> 16) & 0xFF;
-				if(sizeCode > 0 && sizeCode <= 31)
+				int id = (int)(fid & 0xFFFFFF);
+				long size = SPIFlashInfoList.Singleton.GetFlashSize(id);
+				if(size > 0)
 				{
-					long size = 1L << (int)sizeCode;
-					SPIFlashInfo info = SPIFlashInfoList.Singleton.findFlashForMID((int)(fid & 0xFFFFFF));
-					addSuccess(FormatFlashInfo((int)(fid & 0xFFFFFF), info?.manufacturer ?? "unknown", size, info?.icName) + Environment.NewLine);
+					SPIFlashInfo info = SPIFlashInfoList.Singleton.findFlashForMID(id);
+					addSuccess(FormatFlashInfo(id, info?.manufacturer ?? "unknown", size, info?.icName) + Environment.NewLine);
 				}
 				else
 				{
-					addLogLine($"Unknown Flash Size Code: {sizeCode:X}");
+					addWarningLine($"Unknown or unsupported flash capacity for JEDEC 0x{id:X6}.");
 				}
 				
 				return fid;
@@ -1224,11 +1222,11 @@ namespace BK7231Flasher
 				uint id = ReadDetectionFlashId(platform.Value);
 				if ((id & 0xFF) == 0 || (id & 0xFF) == 0xFF)
 					throw new IOException($"Invalid JEDEC response 0x{id:X6}.");
-				int exponent = (int)(id >> 16);
-				if (exponent < 10 || exponent > 31)
-					throw new IOException($"JEDEC 0x{id:X6} has an unrecognized capacity code.");
+				long size = SPIFlashInfoList.Singleton.GetFlashSize((int)id);
+				if (size == 0)
+					throw new IOException($"JEDEC 0x{id:X6} has an unknown or unsupported flash capacity.");
 				SPIFlashInfo info = SPIFlashInfoList.Singleton.findFlashForMID((int)id);
-				addSuccess(FormatFlashInfo((int)id, info?.manufacturer ?? "unknown", 1L << exponent, info?.icName) + Environment.NewLine);
+				addSuccess(FormatFlashInfo((int)id, info?.manufacturer ?? "unknown", size, info?.icName) + Environment.NewLine);
 			}
 			catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
 			{
@@ -1666,19 +1664,15 @@ namespace BK7231Flasher
 				// GetChipId already called in Connect()
 				ReadMac();
 				uint? fid = ReadFlashId();
-				uint flashSize = 0;
-				if (fid.HasValue)
-				{
-					uint sizeCode = (fid.Value >> 16) & 0xFF;
-					if (sizeCode > 0 && sizeCode <= 31)
-					{
-						flashSize = 1u << (int)sizeCode;
-						SpiSetParams(flashSize);
-					}
-				}
+				uint flashSize = fid.HasValue
+					? (uint)SPIFlashInfoList.Singleton.GetFlashSize((int)(fid.Value & 0xFFFFFF)) : 0;
+				if (flashSize > 0)
+					SpiSetParams(flashSize);
 
-				if (fullRead && flashSize > 0)
+				if (fullRead)
 				{
+					if (flashSize == 0)
+						throw new IOException("Cannot read full flash: capacity is unknown or unsupported.");
 					sectors = (int)(flashSize / 0x1000);
 				}
 
