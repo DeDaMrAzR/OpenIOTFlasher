@@ -1137,30 +1137,16 @@ namespace BK7231Flasher
 		public override void doDetect()
 		{
 			LastOperationSucceeded = false;
-			try
+			LastOperationSucceeded = RunDetection(() =>
 			{
-				addLog(Environment.NewLine + "Starting chip detection!" + Environment.NewLine);
-				LastOperationSucceeded = doGenericSetup(false);
-				if (LastOperationSucceeded)
-				{
-					addSuccess("Chip detection completed." + Environment.NewLine);
-					logger.setState("Chip detected.", Color.Green);
-				}
-			}
-			catch (Exception ex)
-			{
-				LogOperationException("Chip detection failed: ", ex);
-			}
-			finally
-			{
-				try
-				{
-					closePort();
-				}
-				catch
-				{
-				}
-			}
+				if (!doGenericSetup(false))
+					return false;
+				if (chipType == BKType.BK7252)
+					detectBK7252UFlashSize();
+				if (chipType == BKType.BK7231T || chipType == BKType.BK7231U || chipType == BKType.BK7252)
+					addLogLine("Bootloader connection established; silicon chip ID is unavailable in this mode.");
+				return true;
+			});
 		}
 		
 		public override void doReadAndWrite(int startSector, int sectors, string sourceFileName, WriteMode rwMode)

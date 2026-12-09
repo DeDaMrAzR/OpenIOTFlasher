@@ -82,6 +82,24 @@ namespace BK7231Flasher
 			return secbootRecoveryRequired;
 		}
 
+		public override void doDetect()
+		{
+			RunDetection(() =>
+			{
+				addLogLine("Waiting for W600 download mode. Reset the target if required.");
+				if (!doGenericSetup() || !Sync() || isCancelled)
+					return false;
+				byte[] id = ReadFlashIdWithoutErase(false);
+				if (id == null || id[0] == 0 || id[0] == 0xFF)
+				{
+					addErrorLine("W600 flash identification was unavailable or invalid. Secboot was left intact; no erase fallback was attempted.");
+					return false;
+				}
+				addLogLine($"W600 ROM flash manufacturer ID: 0x{id[0]:X2}. Capacity and silicon chip ID are unavailable in this mode.");
+				return true;
+			});
+		}
+
 		private bool doGenericSetup()
 		{
 			addLogLine($"Connecting: {serialName}, {chipType}, requested transfer {baudrate} baud.");
@@ -363,10 +381,16 @@ namespace BK7231Flasher
 				return null;
 			}
 			var bytes = new byte[serial.BytesToRead];
-			serial.Read(bytes, 0, bytes.Length);
-			if(bytes.Length < expectedReplyLen)
+			int received = 0;
+			while(received < bytes.Length)
 			{
-				if(!isErrorExpected) addErrorLine($"Command reply length {bytes.Length} < expected {expectedReplyLen}");
+				int count = serial.Read(bytes, received, bytes.Length - received);
+				if(count <= 0) break;
+				received += count;
+			}
+			if(received < expectedReplyLen)
+			{
+				if(!isErrorExpected) addErrorLine($"Command reply length {received} < expected {expectedReplyLen}");
 				return null;
 			}
 			var ret = new byte[expectedReplyLen];

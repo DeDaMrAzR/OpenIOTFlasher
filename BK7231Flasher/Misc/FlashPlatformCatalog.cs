@@ -60,6 +60,58 @@ namespace BK7231Flasher
 				.Select(chip => new ChipType(chip.Key, chip.Value));
 		}
 
+		public static bool SupportsDetection(BKType type)
+		{
+			switch (type)
+			{
+				case BKType.BK7231M:
+				case BKType.BK7231N:
+				case BKType.BK7231T:
+				case BKType.BK7231U:
+				case BKType.BK7236:
+				case BKType.BK7238:
+				case BKType.BK7239N:
+				case BKType.BK7252:
+				case BKType.BK7252N:
+				case BKType.BK7258:
+				case BKType.BekenSPI:
+				case BKType.BL602:
+				case BKType.BL616:
+				case BKType.BL702:
+				case BKType.ECR6600:
+				case BKType.ESP32:
+				case BKType.ESP32S2:
+				case BKType.ESP32C2:
+				case BKType.ESP32C3:
+				case BKType.ESP32C5:
+				case BKType.ESP32C6:
+				case BKType.ESP32C61:
+				case BKType.ESP32S3:
+				case BKType.ESP8266:
+				case BKType.GD32VW553:
+				case BKType.GenericSPI:
+				case BKType.LN882H:
+				case BKType.LN8825:
+				case BKType.MT7687:
+				case BKType.RDA5981:
+				case BKType.OPL1000A2:
+				case BKType.RTL8710B:
+				case BKType.RTL8720D:
+				case BKType.RTL8721DA:
+				case BKType.RTL8720E:
+				case BKType.RTL87X0C:
+				case BKType.TR6260:
+				case BKType.W600:
+				case BKType.W800:
+				case BKType.XR806:
+				case BKType.XR809:
+				case BKType.XR872:
+					return true;
+				default:
+					return false;
+			}
+		}
+
 		public static bool UsesSerialPort(BKType type)
 		{
 			return type != BKType.BekenSPI && type != BKType.GenericSPI;

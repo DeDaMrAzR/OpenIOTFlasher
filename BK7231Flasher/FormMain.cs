@@ -777,6 +777,7 @@ namespace BK7231Flasher
 		//    });
 		//}
 		Task worker;
+		volatile bool detectionOperationActive;
 		string getSelectedSerialName()
 		{
 			return getSelectedSerialName(comboBoxUART);
@@ -1040,7 +1041,7 @@ namespace BK7231Flasher
 						catch { }
 						//worker.Abort();
 					}
-					if (sv6x66OperationLockActive)
+					if (sv6x66OperationLockActive || detectionOperationActive)
 					{
 						addOperationLogLine("Interrupted by user.", Color.DarkOrange);
 						return false;
@@ -1236,12 +1237,35 @@ namespace BK7231Flasher
 		}
 		void detectChip()
 		{
-			clearUp();
-			createFlasher();
-			flasher.doDetect();
-			worker = null;
-			clearUp();
-			setButtonStates(true);
+			try
+			{
+				clearUp();
+				if (!FlashPlatformCatalog.SupportsDetection(curType))
+				{
+					addOperationLogLine("Detection is not supported for " + curType + ".", Color.Red);
+					return;
+				}
+				createFlasher();
+				flasher.doDetect();
+			}
+			catch (Exception ex)
+			{
+				addOperationLogLine("Chip detection failed: " + ex.Message, Color.Red);
+			}
+			finally
+			{
+				try { clearUp(); }
+				catch (Exception ex)
+				{
+					addOperationLogLine("Detection cleanup failed: " + ex.Message, Color.Red);
+				}
+				finally
+				{
+					detectionOperationActive = false;
+					worker = null;
+					setButtonStates(true);
+				}
+			}
 		}
 		int getBackupStartSectorForCurrentPlatform()
 		{
@@ -2454,7 +2478,7 @@ namespace BK7231Flasher
 			buttonCustomOperation.Enabled = operationControlsEnabled && !sv6x66ReadOnly;
 			buttonEraseAll.Enabled = operationControlsEnabled && !sv6x66ReadOnly;
 			buttonBlankCheck.Enabled = operationControlsEnabled && !sv6x66ReadOnly;
-			buttonDetect.Enabled = operationControlsEnabled && !sv6x66ReadOnly;
+			buttonDetect.Enabled = operationControlsEnabled && FlashPlatformCatalog.SupportsDetection(curType);
 			buttonDownloadLatest.Enabled = operationControlsEnabled && !sv6x66ReadOnly;
 			buttonBrowseFirmware.Enabled = operationControlsEnabled;
 			buttonWriteOBKConfig.Enabled = operationControlsEnabled && obkConfigSupported && !sv6x66ReadOnly;
@@ -2934,7 +2958,7 @@ namespace BK7231Flasher
 			startWorkerThread(ts, OperationUiTarget.Flasher);
 		}
 
-		void startWorkerThread(Action ts, OperationUiTarget uiTarget)
+		void startWorkerThread(Action ts, OperationUiTarget uiTarget, bool runWhenCancelled = false)
 		{
 			BKType operationPlatform = curType;
 			currentOperationUiTarget = uiTarget;
@@ -2944,7 +2968,8 @@ namespace BK7231Flasher
 			beginSv6x66OperationLock(uiTarget, operationPlatform);
 			setButtonStates(false);
 			enforceSv6x66OperationLock();
-			worker = new Task(ts, cts.Token);
+			// Detect must reach its cleanup even when cancelled before the worker starts.
+			worker = new Task(ts, runWhenCancelled ? CancellationToken.None : cts.Token);
 			terminalFlasherTasks.RemoveAll(task => task.IsCompleted);
 			terminalFlasherTasks.Add(worker);
 			worker.Start();
@@ -3364,7 +3389,14 @@ namespace BK7231Flasher
 			{
 				return;
 			}
-			startWorkerThread(detectChip);
+			detectionOperationActive = true;
+			try { startWorkerThread(detectChip, OperationUiTarget.Flasher, true); }
+			catch
+			{
+				detectionOperationActive = false;
+				setButtonStates(true);
+				throw;
+			}
 			}
 		}
 

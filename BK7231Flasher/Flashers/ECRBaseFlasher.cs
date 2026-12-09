@@ -67,6 +67,15 @@ namespace BK7231Flasher
 
 		protected abstract bool Sync();
 
+		public override void doDetect()
+		{
+			RunDetection(() =>
+			{
+				addLogLine("Detection may upload and run a RAM loader; platform information is reported by that loader.");
+				return doGenericSetup() && !isCancelled && Sync();
+			});
+		}
+
 		public override bool doErase(int startSector = 0x000, int sectors = 10, bool bAll = false)
 		{
 			bool success = false;

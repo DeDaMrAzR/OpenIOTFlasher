@@ -242,6 +242,15 @@ namespace BK7231Flasher
 			};
 		}
 
+		public override void doDetect()
+		{
+			RunDetection(() =>
+			{
+				addLogLine("Detection enters download mode and may upload and run a RAM loader.");
+				return DoGenericSetup() && !isCancelled && EnsureConnectedAndIdentified();
+			});
+		}
+
 		protected bool DoGenericSetup()
 		{
 			StartXrDiagnostics();

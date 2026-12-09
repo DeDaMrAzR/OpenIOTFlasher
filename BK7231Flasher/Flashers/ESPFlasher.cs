@@ -42,29 +42,10 @@ namespace BK7231Flasher
 		const int ESP_RAM_BLOCK = 0x1800; // Must match esptool default
 
 		bool isStub = false;
-		bool bIsESP8266 => chipType == BKType.ESP8266;
-		bool bIsESP32S2 => chipType == BKType.ESP32S2;
-		bool bIsESP32C2 => chipType == BKType.ESP32C2;
-		bool bIsESP32S3 => chipType == BKType.ESP32S3;
-		bool bIsESP32C3 => chipType == BKType.ESP32C3;
-		bool bIsESP32C5 => chipType == BKType.ESP32C5;
-		bool bIsESP32C6 => chipType == BKType.ESP32C6;
-		bool bIsESP32C61 => chipType == BKType.ESP32C61;
 		string detectedChip = "ESP";
+		byte[] securityInfo;
 		byte[] _slipBuf = new byte[4096];
 		public bool LegacyMode { get; set; } = false;
-
-		bool isESP32S3RegFamily()
-		{
-			// C2/C3/S3 share the same SPI register block layout.
-			return bIsESP32C2 || bIsESP32C3 || bIsESP32S3;
-		}
-
-		bool isESP32C6RegFamily()
-		{
-			// C5/C6/C61 share a different SPI base address but same layout.
-			return bIsESP32C5 || bIsESP32C6 || bIsESP32C61;
-		}
 
 		string GetStubNameForSelectedChip()
 		{
@@ -149,6 +130,10 @@ namespace BK7231Flasher
 			{ 20, "ESP32-C61" },
 			{ 16, "ESP32-H2" },
 			{ 18, "ESP32-P4" },
+			{ 25, "ESP32-H21" },
+			{ 28, "ESP32-H4" },
+			{ 31, "ESP32-E22" },
+			{ 32, "ESP32-S31" },
 		};
 
 
@@ -183,6 +168,11 @@ namespace BK7231Flasher
 
 		public bool Sync()
 		{
+			return Sync(20);
+		}
+
+		bool Sync(int maxAttempts, bool reportFailure = true)
+		{
 			byte[] syncData = new byte[36];
 			syncData[0] = 0x07;
 			syncData[1] = 0x07;
@@ -190,7 +180,7 @@ namespace BK7231Flasher
 			syncData[3] = 0x20;
 			for (int i = 4; i < 36; i++) syncData[i] = 0x55;
 
-			for (int i = 0; i < 20; i++)
+			for (int i = 0; i < maxAttempts; i++)
 			{
 				cancellationToken.ThrowIfCancellationRequested();
 				SetOperationProgress($"Synchronizing: attempt {i + 1}...", Color.Black);
@@ -224,18 +214,27 @@ namespace BK7231Flasher
 				Thread.Sleep(50);
 			}
 			FinishOperationProgress();
-			addErrorLine("Synchronization failed after 20 attempts.");
+			if (reportFailure)
+				addErrorLine($"Synchronization failed after {maxAttempts} attempts.");
 			return false;
 		}
 
 		public uint? GetChipId()
 		{
-			// Try GET_SECURITY_INFO first (ESP32-C3 and later)
+			return GetChipId(out _);
+		}
+
+		uint? GetChipId(out bool usesMagicValue)
+		{
+			usesMagicValue = false;
+			securityInfo = null;
+			// Try GET_SECURITY_INFO first (ESP32-S2 and later).
 			try
 			{
 				Debug.WriteLine("Trying GET_SECURITY_INFO...");
 				sendCommand(ESPCommand.GET_SECURITY_INFO, new byte[0]);
 				var resp = readPacket(1000, ESPCommand.GET_SECURITY_INFO);
+				securityInfo = resp;
 				if(resp != null && resp.Length >= 20) 
 				{
 					 // Response format: flags(4), flash_crypt_cnt(1), key_purposes(7), chip_id(4), ...
@@ -244,8 +243,14 @@ namespace BK7231Flasher
 					 string chipName = "Unknown";
 					 if(ChipIDs.ContainsKey(chipId)) chipName = ChipIDs[chipId];
 					 
-					Debug.WriteLine($"Got Chip ID from Security Info: {chipId} ({chipName})");
+					addLogLine($"ROM chip ID: {chipId} ({chipName}).");
 					 return chipId;
+				}
+				else if (resp != null && resp.Length == 12 && (BitConverter.ToUInt32(resp, 0) & 4) != 0)
+				{
+					// ESP32-S2 has the short security response and no chip-ID field.
+					addLogLine("ESP32-S2 identified from its short security response in secure download mode.");
+					return 2;
 				}
 				else if (resp != null) {
 					Debug.WriteLine($"GET_SECURITY_INFO returned {resp.Length} bytes.");
@@ -268,6 +273,8 @@ namespace BK7231Flasher
 				
 				Debug.WriteLine($"Read Magic Reg 0x40001000: {val:X} ({chipName})");
 				if (val == 0) addWarningLine("Read 0, this might indicate read failure or unsupported register.");
+				usesMagicValue = true;
+				addLogLine($"ROM magic: 0x{val:X8} ({chipName}).");
 				return val;
 			}
 			catch(Exception ex)
@@ -354,45 +361,42 @@ namespace BK7231Flasher
 			}
 		}
 
-		uint RunSpiFlashCmd(byte cmd, int readBits = 0)
+		uint RunSpiFlashCmd(byte cmd, int readBits = 0, BKType? detectedType = null)
 		{
-			uint baseAddr;
+			BKType platform = detectedType ?? chipType;
+			uint baseAddr = GetSpiRegisterBase(platform);
 			uint w0Offs;
 			uint usrOffs;
 			uint usr2Offs;
 			uint mosiDlenOffs;
 			uint misoDlenOffs;
 
-			if (bIsESP8266)
+			if (platform == BKType.ESP8266)
 			{
-				baseAddr = ESP8266_SPI_REG_BASE;
 				w0Offs = ESP8266_SPI_W0_OFFS;
 				usrOffs = SPI_USR_OFFS;
 				usr2Offs = SPI_USR2_OFFS;
 				mosiDlenOffs = 0; // not used for ESP8266
 				misoDlenOffs = 0; // not used for ESP8266
 			}
-			else if (bIsESP32S2)
+			else if (platform == BKType.ESP32S2)
 			{
-				baseAddr = ESP32S2_SPI_REG_BASE;
 				w0Offs = ESP32S3_SPI_W0_OFFS;
 				usrOffs = ESP32S3_SPI_USR_OFFS;
 				usr2Offs = ESP32S3_SPI_USR2_OFFS;
 				mosiDlenOffs = ESP32S3_SPI_MOSI_DLEN_OFFS;
 				misoDlenOffs = ESP32S3_SPI_MISO_DLEN_OFFS;
 			}
-			else if (isESP32C6RegFamily())
+			else if (platform == BKType.ESP32C5 || platform == BKType.ESP32C6 || platform == BKType.ESP32C61)
 			{
-				baseAddr = ESP32C6_SPI_REG_BASE;
 				w0Offs = ESP32S3_SPI_W0_OFFS;
 				usrOffs = ESP32S3_SPI_USR_OFFS;
 				usr2Offs = ESP32S3_SPI_USR2_OFFS;
 				mosiDlenOffs = ESP32S3_SPI_MOSI_DLEN_OFFS;
 				misoDlenOffs = ESP32S3_SPI_MISO_DLEN_OFFS;
 			}
-			else if (isESP32S3RegFamily())
+			else if (platform == BKType.ESP32C2 || platform == BKType.ESP32C3 || platform == BKType.ESP32S3)
 			{
-				baseAddr = ESP32S3_SPI_REG_BASE;
 				w0Offs = ESP32S3_SPI_W0_OFFS;
 				usrOffs = ESP32S3_SPI_USR_OFFS;
 				usr2Offs = ESP32S3_SPI_USR2_OFFS;
@@ -401,7 +405,6 @@ namespace BK7231Flasher
 			}
 			else
 			{
-				baseAddr = ESP32_SPI_REG_BASE;
 				w0Offs = ESP32_SPI_W0_OFFS;
 				usrOffs = SPI_USR_OFFS;
 				usr2Offs = SPI_USR2_OFFS;
@@ -410,7 +413,7 @@ namespace BK7231Flasher
 			}
 			
 			// Set lengths (0 MOSI, readBits MISO)
-			if (bIsESP8266)
+			if (platform == BKType.ESP8266)
 			{
 				// ESP8266 has no MOSI/MISO_DLEN registers.
 				// Bit lengths are set via SPI_USR1: bits[31:26]=MISO, bits[25:17]=MOSI
@@ -449,6 +452,11 @@ namespace BK7231Flasher
 			{
 				uint val = ReadReg(baseAddr);
 				if ((val & (1u << 18)) == 0) break;
+				if (detectedType.HasValue)
+				{
+					cancellationToken.ThrowIfCancellationRequested();
+					if (i == timeout - 1) throw new TimeoutException("SPI flash-ID command did not complete.");
+				}
 				Thread.Sleep(1);
 			}
 
@@ -1012,10 +1020,15 @@ namespace BK7231Flasher
 
 		public string ReadMac()
 		{
+			return ReadMac(chipType);
+		}
+
+		string ReadMac(BKType platform, bool forDetection = false)
+		{
 			 try
 			 {
 				 byte[] mac;
-				 if (bIsESP8266)
+				 if (platform == BKType.ESP8266)
 				 {
 					 // ESP8266: Read MAC from OTP ROM registers
 					 uint mac0 = ReadReg(0x3FF00050);
@@ -1045,37 +1058,37 @@ namespace BK7231Flasher
 					 mac = new byte[] { oui0, oui1, oui2,
 						 (byte)((mac1 >> 8) & 0xFF), (byte)(mac1 & 0xFF), (byte)((mac0 >> 24) & 0xFF) };
 				 }
-				   else if (bIsESP32C3 || bIsESP32C2)
+				   else if (platform == BKType.ESP32C3 || platform == BKType.ESP32C2)
 				   {
-					   // ESP32-C2/C3: EFUSE_BASE=0x60008800, MAC_EFUSE_REG=EFUSE_BASE+0x044
-					   if (!TryReadMacFromEfuse(0x60008844, out mac))
+					   // C2 stores the MAC at +0x040; C3 uses +0x044.
+					   if (!TryReadMacFromEfuse(platform == BKType.ESP32C2 ? 0x60008840u : 0x60008844u, out mac))
 						   throw new Exception("Failed to read C2/C3 eFuse MAC registers.");
 				   }
-				   else if (bIsESP32S3)
+				   else if (platform == BKType.ESP32S3)
 				   {
 					   // ESP32-S3: EFUSE_BASE=0x60007000, MAC_EFUSE_REG=EFUSE_BASE+0x044
 					   if (!TryReadMacFromEfuse(0x60007044, out mac))
 						   throw new Exception("Failed to read S3 eFuse MAC registers.");
 				   }
-				   else if (bIsESP32S2)
+				   else if (platform == BKType.ESP32S2)
 				   {
 					   // ESP32-S2: EFUSE_BASE=0x3F41A000, MAC_EFUSE_REG=EFUSE_BASE+0x044
 					   if (!TryReadMacFromEfuse(0x3F41A044, out mac))
 						   throw new Exception("Failed to read S2 eFuse MAC registers.");
 				   }
-				   else if (bIsESP32C5)
+				   else if (platform == BKType.ESP32C5)
 				   {
 					   // ESP32-C5: EFUSE_BASE=0x600B4800, MAC_EFUSE_REG=EFUSE_BASE+0x044
 					   if (!TryReadMacFromEfuse(0x600B4844, out mac))
 						   throw new Exception("Failed to read C5 eFuse MAC registers.");
 				   }
-				   else if (bIsESP32C6)
+				   else if (platform == BKType.ESP32C6)
 				   {
 					   // ESP32-C6: EFUSE_BASE=0x600B0800, MAC_EFUSE_REG=EFUSE_BASE+0x044
 					   if (!TryReadMacFromEfuse(0x600B0844, out mac))
 						   throw new Exception("Failed to read C6 eFuse MAC registers.");
 				   }
-				   else if (bIsESP32C61)
+				   else if (platform == BKType.ESP32C61)
 				   {
 					   // ESP32-C61: EFUSE_BASE=0x600B4800, MAC_EFUSE_REG=EFUSE_BASE+0x044
 					   if (!TryReadMacFromEfuse(0x600B4844, out mac))
@@ -1097,18 +1110,143 @@ namespace BK7231Flasher
 					  mac[5] = (byte)((w1 >> 0) & 0xFF);
 				  }
 				 
+				 if (forDetection && (Array.TrueForAll(mac, value => value == 0)
+					 || Array.TrueForAll(mac, value => value == 0xFF) || (mac[0] & 1) != 0))
+					 throw new IOException("Invalid factory MAC response.");
 				 string s = BitConverter.ToString(mac);
 				 addLogLine($"MAC Address: {s}");
 				 return s;
 			 }
 			 catch(Exception ex)
 			 {
-				 addErrorLine("Failed to read MAC: " + ex.Message);
+				 if (forDetection)
+				 {
+					 cancellationToken.ThrowIfCancellationRequested();
+					 addWarningLine("MAC address is unavailable: " + ex.Message);
+				 }
+				 else
+					 addErrorLine("Failed to read MAC: " + ex.Message);
 				 return null;
 			 }
 		}
 
-		public bool Connect()
+		uint GetSpiRegisterBase(BKType platform)
+		{
+			switch (platform)
+			{
+				case BKType.ESP8266: return ESP8266_SPI_REG_BASE;
+				case BKType.ESP32S2: return ESP32S2_SPI_REG_BASE;
+				case BKType.ESP32C2:
+				case BKType.ESP32C3:
+				case BKType.ESP32S3: return ESP32S3_SPI_REG_BASE;
+				case BKType.ESP32C5:
+				case BKType.ESP32C6:
+				case BKType.ESP32C61: return ESP32C6_SPI_REG_BASE;
+				default: return ESP32_SPI_REG_BASE;
+			}
+		}
+
+		uint ReadDetectionFlashId(BKType platform)
+		{
+			uint baseAddr = GetSpiRegisterBase(platform);
+			bool legacy = platform == BKType.ESP8266 || platform == BKType.ESP32;
+			uint usrAddress = baseAddr + (legacy ? SPI_USR_OFFS : ESP32S3_SPI_USR_OFFS);
+			uint usr2Address = baseAddr + (legacy ? SPI_USR2_OFFS : ESP32S3_SPI_USR2_OFFS);
+			uint savedUsr = ReadReg(usrAddress);
+			uint savedUsr2 = ReadReg(usr2Address);
+			try
+			{
+				return RunSpiFlashCmd(0x9F, 24, platform) & 0xFFFFFF;
+			}
+			finally
+			{
+				if (!cancellationToken.IsCancellationRequested)
+				{
+					WriteReg(usrAddress, savedUsr);
+					WriteReg(usr2Address, savedUsr2);
+					if (ReadReg(usrAddress) != savedUsr || ReadReg(usr2Address) != savedUsr2)
+						addWarningLine("SPI controller configuration could not be restored completely; reset before another operation.");
+				}
+			}
+		}
+
+		void PrintDetectionDetails(BKType? platform)
+		{
+			addLogLine();
+			addLogLine("Security information:");
+			if (securityInfo == null)
+				addLogLine("  Security information is unavailable from this ROM.");
+			else
+			{
+				uint flags = BitConverter.ToUInt32(securityInfo, 0);
+				int counter = securityInfo[4];
+				int bits = 0;
+				for (int value = counter; value != 0; value >>= 1) bits += value & 1;
+				addLogLine($"  Security flags: 0x{flags:X8}");
+				addLogLine("  Secure boot: " + ((flags & 1) != 0 ? "Enabled" : "Disabled"));
+				addLogLine($"  Flash encryption: {(bits % 2 != 0 ? "Enabled" : "Disabled")} (counter 0x{counter:X2})");
+				addLogLine("  Secure download mode: " + ((flags & 4) != 0 ? "Enabled" : "Disabled"));
+				addLogLine("  Key purpose IDs (hex): " + BitConverter.ToString(securityInfo, 5, 7));
+				if (securityInfo.Length >= 20)
+					addLogLine("  ROM security API version: " + BitConverter.ToUInt32(securityInfo, 16));
+				if ((flags & 2) != 0) addLogLine("  Aggressive secure-boot key revocation: Enabled");
+				for (int key = 0; key < 3; key++)
+					if ((flags & (8u << key)) != 0) addLogLine($"  Secure-boot key slot {key}: Revoked");
+				if ((flags & 0x80) != 0) addLogLine("  JTAG: Disabled in hardware");
+				else if ((flags & 0x40) != 0) addLogLine("  JTAG: Disabled in software");
+				if ((flags & 0x100) != 0) addLogLine("  USB access: Disabled");
+				if ((flags & 0x200) != 0) addLogLine("  UART download data cache: Disabled");
+				if ((flags & 0x400) != 0) addLogLine("  UART download instruction cache: Disabled");
+				if ((flags & 4) != 0)
+				{
+					addWarningLine("MAC and flash queries are skipped in secure download mode.");
+					return;
+				}
+			}
+			if (!platform.HasValue)
+			{
+				addLogLine("MAC and flash queries are unavailable for this detected family.");
+				return;
+			}
+			cancellationToken.ThrowIfCancellationRequested();
+			ReadMac(platform.Value, forDetection: true);
+			cancellationToken.ThrowIfCancellationRequested();
+			addLogLine();
+			addLogLine("Flash information:");
+			try
+			{
+				// ESP8266 uses the ROM zero-erase, zero-block SPI initialization path.
+				if (!SpiAttach(platform.Value))
+				{
+					addWarningLine("Flash information is unavailable: ROM SPI attachment failed.");
+					return;
+				}
+				uint id = ReadDetectionFlashId(platform.Value);
+				if ((id & 0xFF) == 0 || (id & 0xFF) == 0xFF)
+					throw new IOException($"Invalid JEDEC response 0x{id:X6}.");
+				int exponent = (int)(id >> 16);
+				if (exponent < 10 || exponent > 31)
+					throw new IOException($"JEDEC 0x{id:X6} has an unrecognized capacity code.");
+				SPIFlashInfo info = SPIFlashInfoList.Singleton.findFlashForMID((int)id);
+				addSuccess(FormatFlashInfo((int)id, info?.manufacturer ?? "unknown", 1L << exponent, info?.icName) + Environment.NewLine);
+			}
+			catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+			{
+				addWarningLine("Flash information is unavailable: " + ex.Message);
+			}
+			cancellationToken.ThrowIfCancellationRequested();
+		}
+
+		public override void doDetect()
+		{
+			RunDetection(() =>
+			{
+				addLogLine("Detection resets the target into download mode and reads chip information without modifying flash.");
+				return Connect(true);
+			});
+		}
+
+		public bool Connect(bool identifyOnly = false)
 		{
 			logger.setState("Connecting to ESP...", Color.Yellow);
 			addLogLine($"Connecting to {serialName}...");
@@ -1118,15 +1256,27 @@ namespace BK7231Flasher
 				return false;
 			}
 
-			// Reset strategy: DTR=0, RTS=1 -> DTR=1, RTS=0
-			serial.DtrEnable = false;
-			serial.RtsEnable = true;
-			Thread.Sleep(100);
-			serial.DtrEnable = true;
-			serial.RtsEnable = false;
-			Thread.Sleep(500);
+			const int maxResetAttempts = 7;
+			bool synchronized = false;
+			for (int attempt = 1; attempt <= maxResetAttempts; attempt++)
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				addLogLine($"ESP reset/sync attempt {attempt}/{maxResetAttempts}.");
+				// Retry download-mode entry as well as SYNC: a failed reset may boot the application.
+				serial.DtrEnable = false;
+				serial.RtsEnable = true;
+				Thread.Sleep(100);
+				serial.DtrEnable = true;
+				serial.RtsEnable = false;
+				Thread.Sleep(500);
+				if (Sync(3, false))
+				{
+					synchronized = true;
+					break;
+				}
+			}
 
-			if (Sync())
+			if (synchronized)
 			{
 				switch (chipType)
 				{
@@ -1163,15 +1313,15 @@ namespace BK7231Flasher
 				}
 
 				// Try auto-detect and warn if it disagrees with user selection
-				uint? chipMagic = GetChipId();
+				string identifiedChip = null;
+				uint? chipMagic = GetChipId(out bool usesMagicValue);
 				if (chipMagic.HasValue)
 				{
 					string autoName = null;
-					if (ChipIDs.ContainsKey(chipMagic.Value))
-						autoName = ChipIDs[chipMagic.Value];
-					else if (ChipMagicValues.ContainsKey(chipMagic.Value))
-						autoName = ChipMagicValues[chipMagic.Value];
+					var identities = usesMagicValue ? ChipMagicValues : ChipIDs;
+					identities.TryGetValue(chipMagic.Value, out autoName);
 
+					identifiedChip = autoName;
 					if (autoName != null && autoName != detectedChip)
 					{
 						addErrorLine("==========================================================");
@@ -1184,6 +1334,22 @@ namespace BK7231Flasher
 						addWarningLine($"Chip identification value 0x{chipMagic.Value:X8} is not recognized; continuing with selected {detectedChip}.");
 				}
 
+				if (identifyOnly)
+				{
+					if (identifiedChip == null)
+					{
+						addErrorLine("ESP bootloader synchronized, but the MCU identity could not be determined.");
+						return false;
+					}
+					addSuccess($"Device identified: {identifiedChip}." + Environment.NewLine);
+					bool hasProfile = Enum.TryParse(identifiedChip.Replace("-", ""), out BKType identifiedType)
+						&& FlashPlatformCatalog.Chips.ContainsKey(identifiedType);
+					if (!hasProfile)
+						addWarningLine("Identification is supported, but flashing this ESP family is not implemented.");
+					PrintDetectionDetails(hasProfile ? (BKType?)identifiedType : null);
+					return true;
+				}
+
 				logger.setState($"{detectedChip} synced", Color.LightGreen);
 				addSuccess($"Device identified: {detectedChip}." + Environment.NewLine);
 
@@ -1194,17 +1360,18 @@ namespace BK7231Flasher
 				}
 				return true;
 			}
+			addErrorLine("ESP download-mode entry failed. Hold BOOT and reset the target, then retry.");
 			return false;
 		}
 
 
-		bool SpiAttach()
+		bool SpiAttach(BKType? detectedType = null)
 		{
 			 try
 			 {
 				Debug.WriteLine("Configuring SPI flash pins (SpiAttach)...");
 
-				 if (bIsESP8266 && !isStub)
+				 if ((detectedType ?? chipType) == BKType.ESP8266 && !isStub)
 				 {
 					 // ESP8266 ROM has no SPI_ATTACH command.
 					 // Use FLASH_BEGIN(size=0, offset=0) which initializes SPI as a side effect.
@@ -1212,7 +1379,7 @@ namespace BK7231Flasher
 					 List<byte> fbPayload = new List<byte>();
 					 fbPayload.AddRange(BitConverter.GetBytes((uint)0)); // size
 					 fbPayload.AddRange(BitConverter.GetBytes((uint)0)); // blocks
-					 fbPayload.AddRange(BitConverter.GetBytes((uint)0)); // block size
+					 fbPayload.AddRange(BitConverter.GetBytes((uint)0x400)); // block size; erase size and block count remain zero
 					 fbPayload.AddRange(BitConverter.GetBytes((uint)0)); // offset
 					 sendCommand(ESPCommand.FLASH_BEGIN, fbPayload.ToArray());
 					 var fbResp = readPacket(5000, ESPCommand.FLASH_BEGIN);
@@ -1429,6 +1596,7 @@ namespace BK7231Flasher
 
 				  // Parse: resp(1) op_ret(1) len_ret(2) val(4) [data...]
 				  if (raw.Length < 8) { /* Console.WriteLine($"[DEBUG] Packet too short: {raw.Length}"); */ continue; }
+				  if (BitConverter.ToUInt16(raw, 2) != raw.Length - 8) continue;
 				  byte resp = raw[0];
 				  byte op_ret = raw[1];
 				  uint val = BitConverter.ToUInt32(raw, 4);
@@ -1442,6 +1610,18 @@ namespace BK7231Flasher
 					  continue;
 				  }
 
+				  if (op_ret == (byte)ESPCommand.GET_SECURITY_INFO)
+				  {
+					  // ROMs return 20 bytes (12 on S2), followed by 2 or 4 status bytes.
+					  int infoLength = data.Length == 22 || data.Length == 24 ? 20
+						  : data.Length == 14 || data.Length == 16 ? 12 : 0;
+					  if (infoLength == 0 || data[infoLength] != 0)
+						  return null;
+					  byte[] info = new byte[infoLength];
+					  Array.Copy(data, info, infoLength);
+					  return info;
+				  }
+
 				  // check_command: status_bytes = data[resp_data_len : resp_data_len + 2]
 				  if (data.Length < resp_data_len + 2)
 				  {
@@ -1450,7 +1630,7 @@ namespace BK7231Flasher
 						  addErrorLine($"CMD 0x{op_ret:X2} error: status=0x{data[0]:X2} err=0x{data[1]:X2}");
 						  return null;
 					  }
-					  return BitConverter.GetBytes(val);
+					  return null;
 				  }
 
 				  if (data[resp_data_len] != 0)

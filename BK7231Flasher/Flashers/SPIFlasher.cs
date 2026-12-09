@@ -22,7 +22,8 @@ namespace BK7231Flasher
 
 		public int GetFlashSize(byte[] jedec)
 		{
-			if (jedec == null || jedec.Length < 4)
+			if (jedec == null || jedec.Length < 4 || jedec[1] == 0 || jedec[1] == 0xFF
+				|| jedec[3] == 0 || jedec[3] >= 0x1A)
 				return 0;
 			int size = 1 << jedec[3]; // common formula: 2^N bytes
 			return size;
@@ -399,6 +400,10 @@ namespace BK7231Flasher
 
 			addLogLine("Test passed!");
 			return true;
+		}
+		public override void doDetect()
+		{
+			RunDetection(doGenericSetup);
 		}
 		public virtual bool Sync()
 		{

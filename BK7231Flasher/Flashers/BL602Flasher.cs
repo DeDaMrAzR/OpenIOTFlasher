@@ -1056,6 +1056,15 @@ namespace BK7231Flasher
 			return false;
 		}
 
+		public override void doDetect()
+		{
+			RunDetection(() =>
+			{
+				addLogLine("Detection queries the bootloader and may upload and run a RAM loader.");
+				return doGenericSetup();
+			});
+		}
+
 		public override void doRead(int startSector = 0x000, int sectors = 10, bool fullRead = false)
 		{
 			ResetReadResult();

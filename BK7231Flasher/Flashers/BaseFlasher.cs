@@ -111,13 +111,26 @@ namespace BK7231Flasher
 			ct.Register(() =>
 			{
 				isCancelled = true;
-				if(xm != null)
+				var transfer = xm;
+				bool keepPortOpen = KeepSerialPortOpenForCancellationRecovery();
+				try
 				{
-					xm?.CancelFileTransfer();
-					xm.InProgress.Wait(500);
+					if(transfer != null && transfer.InProgress.CurrentCount == 0)
+					{
+						transfer.CancelFileTransfer();
+						transfer.InProgress.Wait(500);
+					}
 				}
-				if(!KeepSerialPortOpenForCancellationRecovery())
-					closePort();
+				catch(InvalidOperationException) { } // The worker may already have closed the port.
+				catch(IOException) { }
+				try
+				{
+					// Preserve recovery that was active before cancellation or started during it.
+					if(!keepPortOpen && !KeepSerialPortOpenForCancellationRecovery())
+						closePort();
+				}
+				catch(InvalidOperationException) { }
+				catch(IOException) { }
 			});
 		}
 
@@ -400,6 +413,49 @@ namespace BK7231Flasher
 
 		public virtual void doDetect()
 		{
+			addErrorLine("Detection is not supported for " + chipType + ".");
+		}
+
+		protected bool RunDetection(Func<bool> detect)
+		{
+			bool detected = false;
+			try
+			{
+				addLogLine("Starting chip detection...");
+				if (!isCancelled)
+					detected = detect() && !isCancelled;
+			}
+			catch (Exception ex)
+			{
+				if (!isCancelled)
+					LogOperationException("Chip detection failed: ", ex);
+			}
+			finally
+			{
+				try { closePort(); }
+				catch (Exception ex)
+				{
+					detected = false;
+					LogOperationException("Detection cleanup failed: ", ex);
+				}
+			}
+			if (isCancelled)
+			{
+				addWarningLine("Chip detection cancelled.");
+				logger.setState("Detection cancelled.", Color.DarkOrange);
+				return false;
+			}
+			if (detected)
+			{
+				addSuccess("Chip detection completed." + Environment.NewLine);
+				logger.setState("Detection completed.", Color.Green);
+			}
+			else
+			{
+				addErrorLine("Chip detection failed.");
+				logger.setState("Detection failed.", Color.Red);
+			}
+			return detected;
 		}
 
 		public virtual void doReadAndWrite(int startSector, int sectors, string sourceFileName, WriteMode rwMode)
