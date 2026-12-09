@@ -23,8 +23,17 @@ namespace BK7231Flasher
 		public int GetFlashSize(byte[] jedec)
 		{
 			if (jedec == null || jedec.Length < 4 || jedec[1] == 0 || jedec[1] == 0xFF
-				|| jedec[3] == 0 || jedec[3] >= 0x1A)
+				|| jedec[3] == 0)
 				return 0;
+			if (jedec[3] >= 0x1A)
+			{
+				// Vendor-specific capacity codes require an exact JEDEC ID match.
+				SPIFlashInfo info = SPIFlashInfoList.Singleton.findFlashForMID(GetFlashMIDFromJEDEC(jedec));
+				if (info == null || info.szMem <= 0 || info.szMem >= 64 * 1024 * 1024
+					|| (info.szMem & (info.szMem - 1)) != 0)
+					return 0;
+				return info.szMem;
+			}
 			int size = 1 << jedec[3]; // common formula: 2^N bytes
 			return size;
 		}
@@ -59,6 +68,11 @@ namespace BK7231Flasher
 		}
 		public byte[] ReadFlash(uint address, int size, bool bSilent = false)
 		{
+			if (!isValidFlashRange(address, size))
+			{
+				addErrorLine("SPI read range is outside the flash/address bounds.");
+				return null;
+			}
 			const int pageSize = 256;
 			byte[] result = new byte[size];
 			byte[] cmd = new byte[4 + pageSize];
