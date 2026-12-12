@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Threading;
@@ -56,6 +58,33 @@ namespace BK7231Flasher
 			}
 			return true;
 		}
+		const int LegacyReadSize = 256;
+		const int LargerReadSize = 2048;
+		bool? largerReadSupported;
+
+		byte[] ReadTransaction(uint address, byte[] command)
+		{
+			command[0] = 0x03;
+			command[1] = (byte)(address >> 16);
+			command[2] = (byte)(address >> 8);
+			command[3] = (byte)address;
+			return hd?.Ch341SPI4Stream(command);
+		}
+
+		bool MatchesLegacyReads(uint address, byte[] largeResponse, byte[] legacyCommand)
+		{
+			for (int offset = 0; offset < LargerReadSize; offset += LegacyReadSize)
+			{
+				byte[] expected = ReadTransaction(address + (uint)offset, legacyCommand);
+				if (expected == null)
+					return false;
+				for (int i = 0; i < LegacyReadSize; i++)
+					if (expected[4 + i] != largeResponse[4 + offset + i])
+						return false;
+			}
+			return true;
+		}
+
 		public byte[] ReadFlash(uint address, int size, bool bSilent = false)
 		{
 			if (!isValidFlashRange(address, size))
@@ -63,67 +92,61 @@ namespace BK7231Flasher
 				addErrorLine("SPI read range is outside the flash/address bounds.");
 				return null;
 			}
-			const int pageSize = 256;
 			byte[] result = new byte[size];
-			byte[] cmd = new byte[4 + pageSize];
+			byte[] legacyCommand = new byte[4 + LegacyReadSize];
+			byte[] largeCommand = size >= LargerReadSize && largerReadSupported != false
+				? new byte[4 + LargerReadSize] : null;
+			if (largeCommand != null && !largerReadSupported.HasValue)
+				for (int i = 4; i < largeCommand.Length; i++)
+					largeCommand[i] = 0xA5;
 			int lastPercent = -1;
-			if (bSilent == false)
+			if (!bSilent)
 			{
 				addLogLine($"Read range: 0x{address:X6}-0x{address + size - 1:X6} ({size} bytes).");
-
 				logger.setProgress(0, size);
 				logger.setState("Reading", Color.White);
 			}
-			for (uint addr = address; addr < address + size; addr += pageSize)
-			{;
-				int offset = (int)(addr - address);
-				if (bSilent == false)
+			for (int offset = 0; offset < size;)
+			{
+				if (isCancelled || cancellationToken.IsCancellationRequested)
+					return null;
+				uint addr = address + (uint)offset;
+				int remaining = size - offset;
+				int readSize = Math.Min(LegacyReadSize, remaining);
+				byte[] response = null;
+				if (largeCommand != null && largerReadSupported != false && remaining >= LargerReadSize)
 				{
-					logger.setProgress(offset, size);
+					response = ReadTransaction(addr, largeCommand);
+					largerReadSupported = response != null
+						&& (largerReadSupported == true || MatchesLegacyReads(addr, response, legacyCommand));
+					if (largerReadSupported == true)
+						readSize = LargerReadSize;
+					else
+						response = null;
 				}
-				int readSize = Math.Min(pageSize, size - offset);
-
-				cmd[0] = 0x03; // Read Data
-				cmd[1] = (byte)((addr >> 16) & 0xFF);
-				cmd[2] = (byte)((addr >> 8) & 0xFF);
-				cmd[3] = (byte)(addr & 0xFF);
-
-				byte[] resp = hd.Ch341SPI4Stream(cmd);
-				if (resp != null)
+				response = response ?? ReadTransaction(addr, legacyCommand);
+				if (response == null)
 				{
-					//if(resp[0] != 0x03)
-					//{
-					//    addLogLine($" Failed to read 0x{addr:X6}");
-					//    return null;
-					//}
-					//Console.Write($"0x{addr:X6}...");
-					Array.Copy(resp, 4, result, offset, readSize);
 					if (!bSilent)
-					{
-						int completed = offset + readSize;
-						int percent = (int)((long)completed * 100 / size);
-						if (percent != lastPercent)
-						{
-							SetOperationProgress($"Reading: ({percent,3}%) 0x{address + completed:X6}", Color.Black);
-							lastPercent = percent;
-						}
-						logger.setProgress(completed, size);
-					}
-				}
-				else
-				{
-					if (bSilent == false)
-					{
-						addLogLine($" Failed to read 0x{addr:X6}");
-					}
+						addErrorLine($"Failed to read SPI flash at 0x{addr:X6}.");
 					return null;
 				}
+				Array.Copy(response, 4, result, offset, readSize);
+				offset += readSize;
+				if (!bSilent)
+				{
+					int percent = (int)((long)offset * 100 / size);
+					if (percent != lastPercent)
+					{
+						SetOperationProgress($"Reading: ({percent,3}%) 0x{address + offset:X6}", Color.Black);
+						lastPercent = percent;
+					}
+					logger.setProgress(offset, size);
+				}
 			}
 
-			if (bSilent == false)
-			{
+			if (!bSilent)
 				FinishOperationProgress();
-			}
 			return result;
 		}
 		public byte ReadStatus()
@@ -134,7 +157,7 @@ namespace BK7231Flasher
 		public byte ReadStatusRegister(byte opcode)
 		{
 			byte[] cmd = new byte[2] { opcode, 0x00 }; // Read Status Register
-			byte[] resp = hd.Ch341SPI4Stream(cmd);
+			byte[] resp = hd?.Ch341SPI4Stream(cmd);
 			return resp != null ? resp[1] : (byte)0xFF;
 		}
 
@@ -184,55 +207,141 @@ namespace BK7231Flasher
 			return WaitWriteComplete(5000);
 		}
 
+		byte[] ReadSfdp(int address, int length)
+		{
+			byte[] command = new byte[5 + length];
+			command[0] = 0x5A;
+			command[1] = (byte)(address >> 16);
+			command[2] = (byte)(address >> 8);
+			command[3] = (byte)address;
+			byte[] first = hd?.Ch341SPI4Stream(command);
+			if (first == null)
+				return null;
+
+			// CH341 reports success without a byte count. Different fill bytes
+			// expose untouched bytes in an incomplete response.
+			for (int i = 5; i < command.Length; i++)
+				command[i] = 0xFF;
+			byte[] second = hd?.Ch341SPI4Stream(command);
+			if (second == null)
+				return null;
+			byte[] result = new byte[length];
+			for (int i = 0; i < length; i++)
+			{
+				if (first[5 + i] != second[5 + i])
+					return null;
+				result[i] = first[5 + i];
+			}
+			return result;
+		}
+
+		List<SpiNorErasePlan.Unit> PlanErase(uint offset, int length)
+		{
+			const int sectorSize = SpiNorErasePlan.SectorSize;
+			long roundedLength = ((long)length + sectorSize - 1) / sectorSize * sectorSize;
+			if (length <= 0 || offset % sectorSize != 0 || !isValidFlashRange(offset, roundedLength))
+			{
+				addErrorLine("SPI erase range is unaligned or outside the flash/address bounds.");
+				return null;
+			}
+			if (isCancelled || cancellationToken.IsCancellationRequested)
+				return null;
+
+			var plan = SpiNorErasePlan.Create(ReadSfdp, flashSize, (int)offset, (int)roundedLength, out string error);
+			if (isCancelled || cancellationToken.IsCancellationRequested)
+				return null;
+			if (plan == null)
+				addErrorLine(error);
+			else if (plan.Exists(unit => unit.Opcode != 0x20)
+				&& GetFlashMIDFromJEDEC(hd?.Ch341SPI4Stream(new byte[] { 0x9F, 0xFF, 0xFF, 0xFF })) != flashJedecId)
+			{
+				addErrorLine("JEDEC ID changed while planning the SPI erase.");
+				return null;
+			}
+			return plan;
+		}
+
+		int ReadEraseStatus()
+		{
+			byte[] response = hd?.Ch341SPI4Stream(new byte[] { 0x05, 0 });
+			return response == null || response[1] == 0xFF ? -1 : response[1];
+		}
+
+		bool WaitForEraseStatus(int expected, int timeoutMs)
+		{
+			var elapsed = Stopwatch.StartNew();
+			do
+			{
+				if (isCancelled || cancellationToken.IsCancellationRequested)
+					return false;
+				int status = ReadEraseStatus();
+				if (status >= 0 && (status & 3) == expected)
+					return true;
+				Thread.Sleep(1);
+			} while (elapsed.ElapsedMilliseconds < timeoutMs);
+			return false;
+		}
+
+		bool EraseUnit(SpiNorErasePlan.Unit unit, out string error)
+		{
+			error = "write enable failed";
+			if (hd?.Ch341SPI4Stream(new byte[] { 0x06 }) == null || !WaitForEraseStatus(2, 100))
+				return false;
+			if (isCancelled || cancellationToken.IsCancellationRequested)
+				return false;
+			int address = unit.Address;
+			byte[] command = { unit.Opcode, (byte)(address >> 16), (byte)(address >> 8), (byte)address };
+			error = "erase command transfer failed";
+			if (hd?.Ch341SPI4Stream(command) == null)
+				return false;
+
+			error = "erase completion could not be confirmed";
+			// A missed status read does not require resending the erase command.
+			return WaitForEraseStatus(0, unit.TimeoutMs);
+		}
+
+		bool ExecuteErasePlan(List<SpiNorErasePlan.Unit> plan)
+		{
+			var counts = new SortedDictionary<int, int>();
+			int total = 0;
+			foreach (var unit in plan)
+			{
+				counts.TryGetValue(unit.Size, out int count);
+				counts[unit.Size] = count + 1;
+				total += unit.Size;
+			}
+			foreach (var item in counts)
+				addLogLine($"SPI erase plan: {item.Value} x {item.Key / 1024} KiB.");
+
+			logger.setState("Erasing", Color.White);
+			logger.setProgress(0, total);
+			int done = 0;
+			foreach (var unit in plan)
+			{
+				if (isCancelled || cancellationToken.IsCancellationRequested)
+					return false;
+				if (!EraseUnit(unit, out string error))
+				{
+					addErrorLine($"SPI erase at 0x{unit.Address:X6} (opcode 0x{unit.Opcode:X2}): {error}.");
+					return false;
+				}
+				if (!CheckFlashEmpty((uint)unit.Address, unit.Size))
+				{
+					addErrorLine($"SPI erase blank check failed for the range starting at 0x{unit.Address:X6}.");
+					return false;
+				}
+				done += unit.Size;
+				logger.setProgress(done, total);
+			}
+			logger.setState("Erase done", Color.DarkGreen);
+			return true;
+		}
+
 		public bool ChipErase()
 		{
-			addLogLine("Full chip erase - enabling chip...");
-			if (!WriteEnable())
-				return false;
-
-			addLogLine("Full chip erase - sending erase...");
-			byte[] cmd = new byte[1] { 0xC7 };
-			hd.Ch341SPI4Stream(cmd);
-
-			addLogLine("Full chip erase - awaiting erase complete...");
-			// Poll WIP bit until erase completes
-			if (!WaitWriteComplete(120_000)) // typical full chip erase can take up to 120s
-			{
-				addLogLine("Error: Full chip erase timed out.");
-				return false;
-			}
-			addLogLine("Full chip erase done - checking is first sector empty (just to be sure)");
-
-			if (CheckFlashEmpty(0, 4096) == false)
-			{
-				addLogLine("Full chip erase failed");
-				logger.setState("Erase fail", Color.Red);
-				return false;
-			}
-			addLogLine("Full chip erase completed successfully.");
-			return true;
+			return EraseFlash(0, flashSize);
 		}
-		bool eraseSector(uint addr, bool bVerify)
-		{
-			const int sectorSize = 4096;
-			if (!WriteEnable())
-				return false;
 
-			byte[] cmd = new byte[4];
-			cmd[0] = 0x20; // Sector Erase
-			cmd[1] = (byte)((addr >> 16) & 0xFF);
-			cmd[2] = (byte)((addr >> 8) & 0xFF);
-			cmd[3] = (byte)(addr & 0xFF);
-
-			hd.Ch341SPI4Stream(cmd);
-			if (!WaitWriteComplete(5000))
-				return false;
-			if (CheckFlashEmpty(addr, sectorSize) == false)
-			{
-				return false;
-			}
-			return true;
-		}
 		bool isValidFlashRange(uint address, long length)
 		{
 			return length > 0 && flashSize > 0
@@ -241,42 +350,8 @@ namespace BK7231Flasher
 		}
 		public bool EraseFlash(uint ofs, int len)
 		{
-			const int sectorSize = 4096;
-			long eraseLength = ((long)len + sectorSize - 1) / sectorSize * sectorSize;
-			if (ofs % sectorSize != 0 || !isValidFlashRange(ofs, eraseLength))
-			{
-				addErrorLine("SPI erase range is unaligned or outside the flash/address bounds.");
-				return false;
-			}
-			byte[] cmd = new byte[4];
-
-			addLogLine("Starting flash erase, ofs 0x" + ofs.ToString("X") + ", len 0x" + len.ToString("X"));
-
-			logger.setProgress(0, len);
-			logger.setState("Erasing", Color.White);
-			for (uint addr = ofs; addr < ofs + len; addr += sectorSize)
-			{
-				logger.setProgress((int)addr - (int)ofs, len);
-				int errors = 0;
-				while (true)
-				{
-					bool bOk = eraseSector(addr, true);
-					if(bOk)
-					{
-						break;
-					}
-					errors++;
-					if (errors > 10)
-					{
-						addLogLine("Erase verfication failed at " + addr);
-						logger.setState("Erase fail", Color.Red);
-						return false;
-					}
-					addLogLine("Error at " + addr + ", retry "+ errors);
-				}
-			}
-			logger.setState("Erase done", Color.DarkGreen);
-			return true;
+			var plan = PlanErase(ofs, len);
+			return plan != null && ExecuteErasePlan(plan);
 		}
 
 		public bool WriteFlash(uint ofs, int len, byte[] buffer)
@@ -418,6 +493,7 @@ namespace BK7231Flasher
 			addLogLine("Connecting: CH341 SPI, " + chipType + ".");
 
 			closePort();
+			largerReadSupported = null;
 			hd = new CH341DEV(0);
 			if (hd.Ch341Open() == -1)
 			{
@@ -452,6 +528,7 @@ namespace BK7231Flasher
 			return true;
 		}
 		int flashSize;
+		int flashJedecId;
 		bool getAndPrintInfo()
 		{
 			byte[] jedec = this.ReadJEDECID();
@@ -466,7 +543,8 @@ namespace BK7231Flasher
 				addErrorLine("Failed to extract flash size!");
 				return true;
 			}
-			int deviceMID = GetFlashMIDFromJEDEC(jedec);
+			flashJedecId = GetFlashMIDFromJEDEC(jedec);
+			int deviceMID = flashJedecId;
 			SPIFlashInfo flashInfo = SPIFlashInfoList.Singleton.findFlashForMID(deviceMID);
 			if(flashInfo != null)
 			{
@@ -615,23 +693,10 @@ namespace BK7231Flasher
 		}
 		public override bool doErase(int startSector, int sectors, bool bAll)
 		{
-			if (doGenericSetup() == false)
-			{
+			if (!bAll || !doGenericSetup())
 				return false;
-			}
-			if (UnprotectFlash() == false)
-			{
-				return false;
-			}
-			if (bAll)
-			{
-				if (!ChipErase())
-				{
-					return false;
-				}
-				return true;
-			}
-			return false;
+			var plan = PlanErase(0, flashSize);
+			return plan != null && UnprotectFlash() && ExecuteErasePlan(plan);
 		}
 		public bool UnprotectFlash()
 		{
@@ -733,12 +798,9 @@ namespace BK7231Flasher
 				}
 				eraseLen = (int)requestedLen;
 			}
-			long roundedEraseLength = ((long)eraseLen + 4095) / 4096 * 4096;
-			if (writeOffset % 4096 != 0 || !isValidFlashRange(writeOffset, roundedEraseLength))
-			{
-				addErrorLine("SPI write/erase range is unaligned or outside the flash/address bounds.");
+			var erasePlan = PlanErase(writeOffset, eraseLen);
+			if (erasePlan == null)
 				return;
-			}
 			if (rwMode == WriteMode.ReadAndWrite)
 			{
 				if (!isValidFlashRange(0, flashSize))
@@ -766,17 +828,14 @@ namespace BK7231Flasher
 					return;
 				}
 			}
-			if (UnprotectFlash() == false)
-			{
+			if (isCancelled || cancellationToken.IsCancellationRequested || !UnprotectFlash())
 				return;
-			}
 			addLogLine("Starting SPI write at offset 0x" + writeOffset.ToString("X")
 				+ ", erase length 0x" + eraseLen.ToString("X") + ".");
-			if(EraseFlash(writeOffset, eraseLen)==false)
-			{
-
+			if (!ExecuteErasePlan(erasePlan))
 				return;
-			}
+			if (isCancelled || cancellationToken.IsCancellationRequested)
+				return;
 			if(WriteFlash(writeOffset, x.Length,x) == false)
 			{
 				addErrorLine("SPI write failed.");
